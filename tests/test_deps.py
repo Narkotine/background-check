@@ -303,11 +303,69 @@ def test_overview_keeps_names_and_goes_compact_when_narrow():
         root.update()
         assert view._compact
         assert row["row"].grid_bbox(1, 0)[2] >= overview.sc(overview.NAME_MIN) - 2
-        assert "RAM" in row["word"].cget("text")       # ressources passées sous le nom
+        assert "RAM" not in row["word"].cget("text")   # sous le nom : état + temps de marche
+        assert "RAM" in row["metrics"].cget("text") and row["metrics"].winfo_ismapped()
         assert not row["uptime"].winfo_ismapped()
         root.geometry("1400x600")
         root.update()
         view._apply_layout()
         assert not view._compact
+    finally:
+        root.destroy()
+
+
+def test_dependency_vram_stays_visible_at_the_users_width():
+    """29 nov 2026 : à 916 px, la VRAM d'OpenWhispr disparaissait derrière « Fermer
+    OpenWhispr » (RAM tronquée « 104 MB… »). Ressources sur leur propre ligne, entières."""
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("pas d'affichage")
+    from bgc.ui.views import overview
+    try:
+        snap = {"phase": "stopped", "rows": [], "url": "",
+                "actions": [{"id": "toggle", "label_key": "btn.stt_start", "style": "primary",
+                             "main": True}],
+                "meta": {"ports": [{"port": 8770, "role_key": "port.stt_bridge"}]},
+                "deps": [{"id": "upstream", "label_key": "dep.stt_upstream", "label": "",
+                          "target": "http://127.0.0.1:8178", "host": "127.0.0.1",
+                          "port": 8178, "process": "", "up": True, "pids": [1],
+                          "name": "whisper", "started": time.time() - 21000,
+                          "actions": [{"id": "ow_stop", "label_key": "btn.ow_stop"}]}]}
+        rt = _ORt("stt-1", "STT OpnWh to Herm", {"type": "stt", "params": {"port": 8770}}, snap)
+        app = _OApp(root, [rt])
+        app.metrics_of = lambda runtime, item_id="": (
+            {"cpu": 0.0, "ram_mb": 104.0, "vram_mb": 1843.0, "procs": 1, "at": 1.0}
+            if item_id else None)
+        view = overview.OverviewView(root, app)
+        view.pack(fill="both", expand=True)
+        for width in (820, 760):           # fenêtre de 916 px moins le rail, et plus étroit
+            root.geometry(f"{width}x600")
+            root.update()
+            view._apply_layout()
+            view.paint()
+            root.update()
+            assert view._compact
+            dep = view._rows["stt-1"]["deps"][0]
+            label = dep["metrics"]
+            text = label.cget("text")
+            assert "VRAM" in text and pres.fmt_mb(1843.0) in text and pres.fmt_mb(104.0) in text
+            assert "…" not in text and label.winfo_ismapped()
+            assert label.winfo_reqwidth() <= label.winfo_width()      # rien de coupé
+            holder = dep["holder"]
+            assert holder.winfo_ismapped()                            # le bouton reste entier
+            # jamais sous le bouton : la ligne des ressources est sous la sienne
+            assert label.winfo_y() >= holder.winfo_y() + holder.winfo_height() - 2
+            assert "VRAM" in dep["metrics_tip"][0]                     # infobulle complète
+            assert "RAM" not in dep["extra"].cget("text")
+        root.geometry("1500x600")          # large : colonnes, pas de seconde ligne
+        root.update()
+        view._apply_layout()
+        view.paint()
+        root.update()
+        dep = view._rows["stt-1"]["deps"][0]
+        assert not view._compact and not dep["metrics"].winfo_ismapped()
+        assert dep["cells"][2].cget("text") == pres.fmt_mb(1843.0)
     finally:
         root.destroy()

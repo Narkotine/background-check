@@ -24,7 +24,30 @@ whisper d'OpenWhispr derrière le pont STT — apparaissent en sous-lignes sous 
 port, temps de marche et CPU / RAM / VRAM comptés à part (jamais deux fois). Le plugin les déclare
 lui-même ; pour les autres, champ « Serveurs liés » des réglages de la tuile : `nom = cible ; …`
 (cible : port, `hôte:port`, URL ou exécutable comme `ollama.exe`). Fenêtre étroite : la vue passe en
-mode compact (ressources sous le nom) au lieu d'écraser la colonne des noms.
+mode compact (état et temps de marche sous le nom, CPU · RAM · VRAM sur une ligne à eux, jamais
+tronqués) au lieu d'écraser la colonne des noms.
+
+La tuile **STT** pilote aussi l'**application OpenWhispr entière** (pas un serveur « headless ») :
+boutons « Lancer OpenWhispr » (chemin détecté, ou réglable dans les réglages de la tuile ; l'app est
+annoncée prête quand son serveur whisper répond sur 8178) et « Fermer OpenWhispr » (fermeture
+propre, y compris réduite dans la zone de notification ; au-delà du délai, seuls les processus
+d'OpenWhispr — reconnus par leur chemin — sont arrêtés). Le bouton utile figure aussi sur la
+sous-ligne du serveur lié, et un agent MCP peut le déclencher (`item_action`, `item_id`
+`dep:upstream`).
+
+Chaque lien entre le pont et OpenWhispr est un **interrupteur** (réglages de la tuile, groupe
+« Liens avec OpenWhispr ») ; par défaut, OpenWhispr reste une application qu'on utilise seule :
+
+| Interrupteur | Défaut |
+|---|---|
+| Lancer OpenWhispr en démarrant le pont (attend son serveur, 90 s max, erreur claire sinon) | oui |
+| Arrêter le pont quand OpenWhispr se ferme (bouton, à la main ou plantage) | oui |
+| Fermer OpenWhispr en arrêtant le pont | non |
+| Démarrer le pont quand OpenWhispr est prêt (lancé par BGC ou ouvert à la main) | non |
+| Lancer OpenWhispr à l'ouverture de BGC | non |
+| Fermer OpenWhispr à la fermeture de BGC (**même s'il était ouvert avant BGC**) | non |
+
+Quitter BGC arrête toujours le pont ; seul le dernier interrupteur ferme alors OpenWhispr.
 
 ## Démarrer
 

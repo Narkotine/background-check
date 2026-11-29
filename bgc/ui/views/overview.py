@@ -7,8 +7,11 @@ le nom ouvre le détail. La vue est construite une fois puis **repeinte** à cha
 
 **Largeur.** Le nom garde toujours sa place (`NAME_MIN`). Quand la fenêtre est trop étroite
 pour toutes les colonnes (constaté à 916 px : la colonne SERVICE disparaissait), la vue passe
-en mode **compact** : temps de marche et CPU/RAM/VRAM quittent leurs colonnes et s'affichent
-sous le nom. Le basculement suit la largeur (`<Configure>`), sans reconstruire les lignes.
+en mode **compact** : temps de marche et CPU/RAM/VRAM quittent leurs colonnes. L'état et le
+temps de marche restent sous le nom ; CPU · RAM · VRAM passent sur **une ligne à eux**, sous la
+ligne (tuile comme serveur lié), sur toute la largeur — jamais tronqués (29 nov 2026 : à 916 px la
+VRAM d'OpenWhispr disparaissait derrière le bouton « Fermer OpenWhispr »). Le basculement suit
+la largeur (`<Configure>`), sans reconstruire les lignes.
 """
 
 from __future__ import annotations
@@ -33,7 +36,9 @@ NAME_MIN = 190          # px (avant échelle) : le nom ne disparaît jamais
 PORT_MIN = 104
 UPTIME_MIN = 84
 METRIC_MIN = 62
-FIRST_DEP_ROW = 3       # grille d'une ligne : 0-1 nom/mot, 2 puces, 3+ serveurs liés
+METRICS_ROW = 2         # grille d'une ligne : 0-1 nom/mot, 2 ressources (compact), 3 puces,
+ITEMS_ROW = 3           # 4+ serveurs liés (deux rangées chacun : ligne puis ressources)
+FIRST_DEP_ROW = 4
 
 
 class OverviewView(tk.Frame):
@@ -161,16 +166,36 @@ class OverviewView(tk.Frame):
 
     @staticmethod
     def _deps_signature(line) -> tuple:
-        return tuple((d["id"], pres.dep_label(d), pres.dep_target(d)) for d in line["deps"])
+        return tuple((d["id"], pres.dep_label(d), pres.dep_target(d),
+                      tuple(a.get("id") for a in OverviewView._dep_buttons(d)))
+                     for d in line["deps"])
 
-    def _compact_text(self, word: str, uptime: str, metrics: dict | None) -> str:
-        """Mode compact : ce que les colonnes masquées auraient montré, sous le nom."""
+    @staticmethod
+    def _dep_buttons(dep: dict) -> list[dict]:
+        """Sur la sous-ligne, seulement l'action utile maintenant (« Lancer » quand le serveur
+        est fermé, « Arrêter » quand il tourne) : la ligne reste compacte."""
+        return [a for a in dep.get("actions") or [] if a.get("enabled", True)][:1]
+
+    def _compact_text(self, word: str, uptime: str, metrics: dict | None = None) -> str:
+        """Mode compact, sous le nom : état et temps de marche. Les ressources ont leur propre
+        ligne (`_show_metrics`), pour ne jamais être coupées par la colonne du nom."""
         parts = [pres.one_line(word)]
         if uptime and uptime != pres.DASH:
             parts.append(uptime)
-        if metrics:
-            parts.append(pres.metrics_text(metrics))
         return "  ·  ".join(parts)
+
+    @staticmethod
+    def _show_metrics(label: tk.Label, text: str, tip: list) -> bool:
+        """Ligne de ressources : affichée seulement avec du contenu (sinon aucune place
+        perdue). Renvoie True si elle est visible."""
+        tip[0] = (text + "\n\n" + i18n.t("overview.metrics_tip")) if text else ""
+        if label.cget("text") != text:
+            label.configure(text=text)
+        if text and not label.winfo_manager():
+            label.grid()
+        elif not text and label.winfo_manager():
+            label.grid_remove()
+        return bool(text)
 
     @staticmethod
     def _fit(label: tk.Label, text: str, fnt) -> str:
@@ -205,6 +230,12 @@ class OverviewView(tk.Frame):
             widgets["word"].configure(text=self._fit(widgets["word"], word, font(9)),
                                       fg=colour if line["state"] not in ("idle", "paused")
                                       else T.MUTED)
+            shown = self._show_metrics(widgets["metrics"],
+                                       pres.metrics_text(metrics) if self._compact else "",
+                                       widgets["metrics_tip"])
+            if shown != widgets.get("metrics_shown"):
+                widgets["metrics_shown"] = shown
+                widgets["word"].grid_configure(pady=(0, 0 if shown else sc(6)))
             widgets["port"].configure(text=line["port"])
             widgets["port_role"].configure(text=pres.truncate(line["port_role"], 22))
             widgets["port_tip"][0] = line["port_tip"]
@@ -242,11 +273,20 @@ class OverviewView(tk.Frame):
             # compact : la colonne du nom est étroite, l'état rejoint temps de marche et
             # ressources sur la place libre à droite
             dw["word"].configure(text="" if self._compact else word, fg=colour)
+            self._show_metrics(dw["metrics"],
+                               pres.metrics_text(metrics) if (self._compact and dep.get("up")
+                                                              and metrics) else "",
+                               dw["metrics_tip"])
             if self._compact:
-                parts = [p for p in (word, uptime if uptime != pres.DASH else "",
-                                     pres.metrics_text(metrics) if metrics else "") if p]
-                dw["extra"].configure(text=self._fit(dw["extra"], "  ·  ".join(parts), font(8)),
-                                      fg=colour)
+                parts = [p for p in (word, uptime if uptime != pres.DASH else "") if p]
+                text = "  ·  ".join(parts)
+                # le bouton du serveur lié est posé PAR-DESSUS la fin de ce libellé
+                holder = dw.get("holder")
+                room = dw["extra"].winfo_width() - (holder.winfo_width() + sc(10) if holder
+                                                    else 0)
+                if room > 20:
+                    text = fit_text(text, font(8), room - sc(4))[0]
+                dw["extra"].configure(text=text, fg=colour)
             dw["uptime"].configure(text=uptime)
             for cell, value in zip(dw["cells"], pres.metrics_cells(metrics)):
                 if cell.cget("text") != value:
@@ -276,6 +316,14 @@ class OverviewView(tk.Frame):
             word = tk.Label(row, text="", bg=T.CARD, fg=T.MUTED, font=font(9), anchor="w",
                             cursor="hand2")
             word.grid(row=1, column=1, sticky="ew", padx=(sc(4), 0), pady=(0, sc(6)))
+            # compact : CPU · RAM · VRAM sur leur ligne, de la colonne du nom au bord droit
+            metrics_label = tk.Label(row, text="", bg=T.CARD, fg=T.FAINT, font=font(8),
+                                     anchor="w")
+            metrics_label.grid(row=METRICS_ROW, column=1, columnspan=BUTTONS_COLUMN,
+                               sticky="ew", padx=(sc(4), sc(8)), pady=(0, sc(6)))
+            metrics_label.grid_remove()
+            metrics_tip = [""]
+            Tooltip(metrics_label, lambda box=metrics_tip: box[0], wrap=380)
             for widget in (name, word, badge):
                 widget.bind("<Button-1>", lambda _e, sid=runtime.id: self.app.select_server(sid))
             # Port + son rôle en petit dessous (« 9119 · 8642 » / « dashboard · gateway »).
@@ -329,7 +377,8 @@ class OverviewView(tk.Frame):
                                       "uptime": uptime, "buttons": buttons, "cells": cells,
                                       "row": row, "buttons_frame": buttons_frame,
                                       "deps": dep_widgets, "wide_only": wide_only,
-                                      "compact_only": compact_only}
+                                      "compact_only": compact_only,
+                                      "metrics": metrics_label, "metrics_tip": metrics_tip}
         # Chaque ligne est sa propre grille : on aligne les colonnes en donnant à toutes la
         # largeur des boutons de la plus large (Hermes en a trois).
         self.update_idletasks()
@@ -343,9 +392,8 @@ class OverviewView(tk.Frame):
         out = []
         tip = i18n.t("dep.tooltip")
         for index, dep in enumerate(line["deps"]):
-            grid_row = FIRST_DEP_ROW + index
-            last = index == len(line["deps"]) - 1
-            pady = (0, sc(6) if last else sc(1))
+            grid_row = FIRST_DEP_ROW + 2 * index
+            pady = (0, sc(1))
             left = tk.Frame(row, bg=T.CARD)
             left.grid(row=grid_row, column=1, sticky="ew", padx=(sc(4), 0), pady=pady)
             tk.Label(left, text="└", bg=T.CARD, fg=T.FAINT, font=font(9)).pack(side="left",
@@ -376,14 +424,43 @@ class OverviewView(tk.Frame):
             extra = tk.Label(row, text="", bg=T.CARD, fg=T.FAINT, font=font(8), anchor="w")
             extra.grid(row=grid_row, column=UPTIME_COLUMN, columnspan=BUTTONS_COLUMN - 2,
                        sticky="ew", padx=(sc(4), sc(8)), pady=pady)
+            actions = self._dep_buttons(dep)
+            holder = None
+            if actions:
+                holder = tk.Frame(row, bg=T.CARD)
+                holder.grid(row=grid_row, column=BUTTONS_COLUMN, sticky="e", padx=(0, sc(8)),
+                            pady=pady)
+                for action in actions:
+                    text = i18n.t(str(action.get("label_key") or action.get("id")))
+                    button = Button(holder, text,
+                                    lambda aid=action["id"], r=runtime: self.app.run_action(r, aid),
+                                    width=0, height=22, size=8, bold=False, radius=6,
+                                    fill=T.CARD_HI, hover=T.CARD_HOVER, fg=T.TEXT,
+                                    outline=T.BORDER, parent_bg=T.CARD)
+                    button.configure(width=tkfont.Font(font=font(8)).measure(text) + sc(18))
+                    button.set_enabled(not runtime.busy)
+                    button.pack(side="left")
+            # compact : ressources sur la rangée suivante, alignées sous le nom, toute la largeur
+            metrics = tk.Label(row, text="", bg=T.CARD, fg=T.FAINT, font=font(8), anchor="w")
+            metrics.grid(row=grid_row + 1, column=1, columnspan=BUTTONS_COLUMN, sticky="ew",
+                         padx=(sc(4) + sc(42), sc(8)), pady=(0, sc(2)))
+            metrics.grid_remove()
+            metrics_tip = [""]
+            Tooltip(metrics, lambda box=metrics_tip: box[0], wrap=380)
             out.append({"dot": dot, "word": word, "uptime": uptime, "cells": cells,
-                        "extra": extra, "wide_only": [uptime, *cells], "compact_only": [extra]})
+                        "extra": extra, "holder": holder, "metrics": metrics,
+                        "metrics_tip": metrics_tip,
+                        "wide_only": [uptime, *cells], "compact_only": [extra]})
+        if out:   # marge sous le dernier serveur lié, qu'il ait sa ligne de ressources ou non
+            tk.Frame(row, bg=T.CARD, height=sc(5)).grid(
+                row=FIRST_DEP_ROW + 2 * len(out), column=1, columnspan=BUTTONS_COLUMN)
         return out
 
     def _pack_items(self, row, runtime, line) -> None:
         """Puces sous la ligne : un élément = pastille + nom + son action principale."""
         strip = tk.Frame(row, bg=T.CARD)
-        strip.grid(row=2, column=1, columnspan=BUTTONS_COLUMN, sticky="ew", padx=(sc(4), sc(8)),
+        strip.grid(row=ITEMS_ROW, column=1, columnspan=BUTTONS_COLUMN, sticky="ew",
+                   padx=(sc(4), sc(8)),
                    pady=(0, sc(6)))
         # Les puces passent à la ligne (largeur estimée : nom + bouton) au lieu de déborder.
         metrics = tkfont.Font(font=font(8))

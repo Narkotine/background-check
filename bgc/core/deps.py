@@ -139,6 +139,10 @@ def probe_one(dep: dict, default_host: str = "127.0.0.1") -> dict:
         "name": info.get("name", ""),
         "started": info.get("create_time"),
         "source": dep.get("source", "plugin"),
+        # Actions que le plugin sait faire sur ce serveur lié (ex. lancer / arrêter OpenWhispr) :
+        # ce sont des actions de la tuile, juste affichées sur la sous-ligne.
+        "actions": [dict(a) for a in dep.get("actions") or [] if isinstance(a, dict)
+                    and a.get("id")],
     }
 
 
@@ -153,6 +157,15 @@ def probe(runtime) -> list[dict]:
             from bgc import applog
             applog.LOGGER.exception("serveur lié %r : sondage en échec", dep.get("id"))
     return out
+
+
+def find(snapshot: dict | None, item_id: str) -> dict | None:
+    """Serveur lié désigné par « dep:<id> » dans un instantané."""
+    if not str(item_id or "").startswith("dep:"):
+        return None
+    wanted = str(item_id)[4:]
+    return next((d for d in (snapshot or {}).get("deps") or []
+                 if isinstance(d, dict) and str(d.get("id")) == wanted), None)
 
 
 def dep_key(dep_id: str) -> str:

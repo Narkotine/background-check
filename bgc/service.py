@@ -77,6 +77,7 @@ class Toggle:
     key: str
     label_key: str
     default: bool = False
+    section_key: str = ""     # titre de groupe affiché avant le premier interrupteur du groupe
 
 
 class Controller:

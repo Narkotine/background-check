@@ -62,6 +62,8 @@ FAILURE_KEYS = {
     "log.wsl_start_failed", "log.wsl_stop_refused", "log.wsl_missing",
     "log.stt_start_failed", "log.stt_port_busy", "log.stt_not_running",
     "log.desktop_missing",
+    "log.ow_missing", "log.ow_start_failed", "log.stt_ow_not_ready", "log.ow_stop_failed", "log.ow_already",
+    "log.ow_not_running",
     "log.item_failed", "log.item_unknown", "log.docker_missing", "log.winsvc_failed",
     "log.winsvc_denied", "log.winsvc_missing",
 }
@@ -224,18 +226,23 @@ class McpTools:
                  "item carries metrics (cpu_percent, ram_mb, vram_mb) when its processes are "
                  "known, else null. `dependencies` lists the related servers the tile relies on "
                  "(e.g. the whisper server behind the STT bridge): label, target (port, "
-                 "host:port or process), up, pids, uptime_s and metrics. They are watched only "
-                 "and are not valid item ids.",
+                 "host:port or process), up, pids, uptime_s, metrics and actions. They are "
+                 "watched only, unless they list actions (e.g. launching / closing the "
+                 "OpenWhispr app behind the STT bridge): run those with item_action and "
+                 "item_id = the dependency's item_id (\"dep:<id>\").",
                  _schema({"server_id": sid}, ["server_id"]), self._list_items, read_only=True),
             Tool("item_action", "Run item action",
                  "Run one action on one item of a tile, exactly like its button in the window "
                  "(start/stop/restart a container, start/terminate a WSL distribution…). "
                  "`action` must be one of that item's enabled action ids from list_items. "
-                 "With item_id \"\" the action runs on the tile itself. Returns the result and "
-                 "the refreshed item.",
+                 "With item_id \"\" the action runs on the tile itself; with item_id "
+                 "\"dep:<id>\" it runs one of a related server's actions (list_items → "
+                 "dependencies[].actions, e.g. ow_start / ow_stop for OpenWhispr). Returns the "
+                 "result and the refreshed item (or dependency).",
                  _schema({"server_id": sid,
                           "item_id": {"type": "string",
-                                      "description": "Item id from list_items (\"\" = the tile)."},
+                                      "description": "Item id from list_items (\"\" = the tile, "
+                                                     "\"dep:<id>\" = a related server)."},
                           "action": {"type": "string", "description": "Action id of that item."}},
                          ["server_id", "item_id", "action"]), self._item_action),
             Tool("create_server", "Create server",
@@ -450,7 +457,8 @@ class McpTools:
         for dep in pres.deps_of(runtime.snapshot_data):
             started = dep.get("started")
             out.append({
-                "id": dep.get("id"), "label": pres.dep_label(dep),
+                "id": dep.get("id"), "item_id": "dep:" + str(dep.get("id")),
+                "label": pres.dep_label(dep),
                 "source": dep.get("source") or "",
                 "target": pres.dep_target(dep), "host": dep.get("host") or "",
                 "port": dep.get("port"), "process": dep.get("process") or "",
@@ -458,6 +466,9 @@ class McpTools:
                 "process_name": dep.get("name") or "",
                 "uptime_s": round(now - started) if dep.get("up") and started else None,
                 "metrics": self._metrics(runtime, deps_mod.dep_key(str(dep.get("id")))),
+                "actions": [{"id": a.get("id"), "label": i18n.t(str(a.get("label_key") or "")),
+                             "enabled": bool(a.get("enabled", True))}
+                            for a in dep.get("actions") or []],
             })
         return out
 
@@ -566,7 +577,9 @@ class McpTools:
                     "browse": field.browse or "",
                 })
             toggles = [{"key": toggle.key, "label": i18n.t(toggle.label_key),
-                        "default": bool(toggle.default)} for toggle in server_type.toggles]
+                        "default": bool(toggle.default),
+                        **({"group": i18n.t(toggle.section_key)} if toggle.section_key else {})}
+                       for toggle in server_type.toggles]
             types.append({
                 "id": server_type.id,
                 "label": i18n.t(server_type.label_key),
@@ -777,6 +790,8 @@ class McpTools:
             raise ToolError("No controller for this server: its type/plugin is not loaded.")
         if runtime.busy:
             raise ToolError("This tile is busy with another action; retry in a few seconds.")
+        if item_id.startswith("dep:"):
+            return self._dep_action(runtime, item_id, action_id)
         items = pres.items_of(runtime.snapshot_data, runtime.label)
         item = next((i for i in items if i["id"] == item_id), None)
         if item is None:
@@ -800,6 +815,32 @@ class McpTools:
                       if i["id"] == item_id), None)
         return {"ok": ok, "result_key": key, "message": message,
                 "item": self._item(fresh, self._item_metrics(runtime, fresh)) if fresh else None}
+
+    def _dep_action(self, runtime, item_id: str, action_id: str) -> dict:
+        """Action d'un serveur lié (« dep:<id> ») : seulement celles que le plugin publie sur
+        ce serveur (ex. lancer / arrêter OpenWhispr), exécutées comme actions de la tuile."""
+        dep = deps_mod.find(runtime.snapshot_data, item_id)
+        if dep is None:
+            raise ToolError(f"Unknown related server {item_id!r}. Call list_items: "
+                            "dependencies[].item_id.",
+                            {"dependencies": ["dep:" + str(d.get("id"))
+                                              for d in pres.deps_of(runtime.snapshot_data)]})
+        actions = dep.get("actions") or []
+        action = next((a for a in actions if a.get("id") == action_id), None)
+        if action is None:
+            raise ToolError(f"Action {action_id!r} is not available on this related server "
+                            "(it is watched only, or the action id is wrong).",
+                            {"actions": [a.get("id") for a in actions]})
+        if not action.get("enabled", True):
+            raise ToolError(f"Action {action_id!r} is disabled right now (related server "
+                            f"{'up' if dep.get('up') else 'down'}).")
+        key = self.app.actions.perform(runtime, action_id)
+        message = self._action_message(runtime, key)
+        ok = key not in FAILURE_KEYS
+        self._log_mcp("log.mcp_agent_item", label=runtime.label, item=pres.dep_label(dep),
+                      action=action_id, result=message)
+        fresh = next((d for d in self._dependencies(runtime) if d["item_id"] == item_id), None)
+        return {"ok": ok, "result_key": key, "message": message, "dependency": fresh}
 
     # ── configuration ──────────────────────────────────────────────────────
     @staticmethod

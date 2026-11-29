@@ -100,9 +100,17 @@ class ServerView(tk.Frame):
         self.toggles_frame = tk.Frame(body, bg=T.BG)
         self.toggles_frame.pack(fill="x", padx=sc(18), pady=(sc(10), sc(10)))
         self._toggle_widgets: dict[str, Toggle] = {}
+        self._toggle_headers: dict[str, tk.Widget] = {}   # clé du 1er interrupteur → titre
+        section = ""
         for toggle in (self.runtime.type.toggles if self.runtime.type else []):
+            if toggle.section_key and toggle.section_key != section:
+                self._toggle_headers[toggle.key] = label_with_info(
+                    self.toggles_frame, i18n.t(toggle.section_key).upper(),
+                    hint_for(toggle.section_key), fg=T.MUTED, size=9, bold=True)
+            section = toggle.section_key
             widget = Toggle(self.toggles_frame, i18n.t(toggle.label_key),
-                            bool(self.runtime.server.get("options", {}).get(toggle.key)),
+                            bool(self.runtime.server.get("options", {}).get(toggle.key,
+                                                                            toggle.default)),
                             command=lambda value, key=toggle.key: self.runtime.set_option(key, value),
                             hint=hint_for(toggle.label_key))
             widget.pack(fill="x", pady=(sc(2), 0))
@@ -454,7 +462,11 @@ class ServerView(tk.Frame):
             return
         if not frame.winfo_manager():
             frame.pack(fill="x", padx=sc(18), pady=(0, sc(12)), before=self.buttons_row)
-        signature = tuple((d["id"], pres.dep_label(d), pres.dep_target(d)) for d in deps)
+        busy = self.runtime.busy
+        signature = (busy,) + tuple(
+            (d["id"], pres.dep_label(d), pres.dep_target(d),
+             tuple(a.get("id") for a in d.get("actions") or [] if a.get("enabled", True)))
+            for d in deps)
         if signature != self._deps_sig:
             self._deps_sig = signature
             for child in frame.winfo_children():
@@ -484,6 +496,15 @@ class ServerView(tk.Frame):
                 detail = tk.Label(text, text="", bg=T.CARD, fg=T.MUTED, font=font(8),
                                   anchor="w")
                 detail.pack(fill="x")
+                for action in [a for a in dep.get("actions") or []
+                               if a.get("enabled", True)][:1]:
+                    button = Button(row, i18n.t(str(action.get("label_key") or action["id"])),
+                                    lambda aid=action["id"]: self.app.run_action(self.runtime, aid),
+                                    height=28, fill=T.CARD_HI, hover=T.CARD_HOVER, fg=T.TEXT,
+                                    radius=8, size=9, bold=False, outline=T.BORDER,
+                                    parent_bg=T.CARD)
+                    button.set_enabled(not busy)
+                    button.pack(side="right", padx=(0, sc(8)))
                 usage = tk.Label(row, text="", bg=T.CARD, fg=T.FAINT, font=font(8), anchor="e")
                 usage.pack(side="right", padx=(0, sc(10)))
                 self._dep_widgets.append({"dot": dot, "detail": detail, "usage": usage})
@@ -589,11 +610,14 @@ class ServerView(tk.Frame):
         if keys == self._toggle_keys:
             return
         self._toggle_keys = keys
-        for widget in self._toggle_widgets.values():
+        for widget in [*self._toggle_widgets.values(), *self._toggle_headers.values()]:
             widget.pack_forget()
         visible = 0
         for key, widget in self._toggle_widgets.items():
             if key in keys:
+                header = self._toggle_headers.get(key)
+                if header is not None:
+                    header.pack(fill="x", pady=(sc(10), sc(2)))
                 widget.pack(fill="x", pady=(sc(2), 0))
                 visible += 1
         if visible:

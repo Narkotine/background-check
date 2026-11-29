@@ -7,6 +7,8 @@ Le reste vit dans le paquet `bgc/` (anciennement `hermesserv/`) (configuration, 
 Usage :
     python background_check.py               # interface
     python background_check.py --shot x.png  # capture de la fenêtre (contrôle visuel)
+    python background_check.py --tray        # démarre caché dans la zone de notification
+    python background_check.py --minimized   # démarre réduit dans la barre des tâches
     python background_check.py --selftest [id]  # cycle démarrage/arrêt d'une tuile (Hermes par défaut)
 """
 
@@ -119,10 +121,22 @@ class App:
         widgets.UI_SCALE = _ui_scale(self.cfg.general.get("ui_scale"))
         theme.apply(theme.resolve(self.theme_choice))   # avant la construction de la fenêtre
         self._build()
-        self.root.deiconify()
+        # --tray : démarrer caché dans la zone de notification (ne passe pas devant un jeu ou
+        # une vidéo) ; sans icône de zone de notification, la fenêtre s'affiche quand même.
+        start_hidden = "--tray" in sys.argv
+        if "--minimized" in sys.argv and not start_hidden:
+            self.root.iconify()      # réduit, sans prendre le premier plan
+        elif not start_hidden:
+            self.root.deiconify()
         self._dark_titlebar()
         self._set_icon()
         self._start_tray()
+        if start_hidden:
+            if self.tray and self.tray.alive:
+                self._window_hidden = True
+                self.log_app("log.hide")
+            else:
+                self.root.deiconify()
         self._intro_log()
         self._watch_windows_theme()
         self._start_poller()
@@ -1066,7 +1080,10 @@ class App:
         self.log_app("log.hide")
 
     def show_window(self) -> None:
+        was_hidden = self._window_hidden
         self.root.deiconify()
+        if was_hidden:
+            self._dark_titlebar()   # fenêtre jamais affichée (--tray) : barre de titre à teinter
         try:
             self.root.state("normal")
         except Exception:
@@ -1118,6 +1135,21 @@ class App:
                         applog.LOGGER.exception("arrêt à la fermeture impossible : %s", label)
 
                 worker = threading.Thread(target=stop, name=f"quit-{runtime.id}", daemon=True)
+                worker.start()
+                workers.append(worker)
+        # Crochet de fermeture propre à un type (ex. pont STT : « fermer OpenWhispr à la
+        # fermeture de BGC »), dans un fil comme les arrêts.
+        for runtime in list(self.runtimes):
+            hook = getattr(runtime.controller, "on_app_quit", None) if runtime.enabled else None
+            if hook:
+                def run_hook(hook=hook, label=runtime.label):
+                    try:
+                        hook()
+                    except Exception:
+                        applog.LOGGER.exception("fermeture : crochet en échec : %s", label)
+
+                worker = threading.Thread(target=run_hook, name=f"quit-hook-{runtime.id}",
+                                          daemon=True)
                 worker.start()
                 workers.append(worker)
         deadline = time.time() + self.QUIT_DEADLINE

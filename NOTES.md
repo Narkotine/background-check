@@ -6,6 +6,68 @@ deux fois. Dernière mise à jour : **16 novembre 2026** (v2.5.0).
 Les captures citées dans ce journal (`apercu_*.png`) sont rangées dans `captures/` depuis le
 11 novembre 2026 ; les chemins historiques ci-dessous s'entendent donc relativement à ce dossier.
 
+## Vue d'ensemble étroite : ressources sur leur propre ligne (29 nov 2026)
+
+Retour utilisateur (fenêtre de 916 px, mode compact) : sur la sous-ligne d'OpenWhispr, « up · 5 h 50 ·
+CPU 0.0% · RAM 104 MB… » puis le bouton « Close OpenWhispr » — la RAM tronquée, la **VRAM
+invisible** : état, temps de marche et ressources partageaient un seul libellé, et le bouton était
+posé par-dessus sa fin. Même défaut, moins visible, pour la tuile elle-même (tout dans la colonne
+du nom).
+
+- Compact : ligne 1 = nom, cible, état · temps de marche, bouton (entier) ; **ligne 2**, petite et
+  discrète, = CPU · RAM · VRAM sur toute la largeur (sous les boutons, qui n'occupent que les
+  rangées 0-1), jamais tronquée ; infobulle avec les valeurs et l'explication des mesures. VRAM
+  toujours affichée (« 0 Mo », ou « — » si les compteurs manquent).
+- La ligne n'existe que s'il y a une mesure (serveur lié arrêté, tuile arrêtée : aucune place
+  perdue). Large : colonnes comme avant, pas de seconde ligne.
+- Grille d'une ligne : 0-1 nom/état, 2 ressources (compact), 3 puces, 4+ serveurs liés (deux
+  rangées chacun).
+- Test `test_dependency_vram_stays_visible_at_the_users_width` (820 et 760 px de vue, serveur lié
+  avec bouton, RAM + VRAM) : texte complet, pas d'ellipse, `reqwidth ≤ width`, sous le bouton.
+
+## OpenWhispr piloté depuis la tuile STT (16 nov 2026, nuit)
+
+Demande : lancer OpenWhispr depuis la tuile STT, l'arrêter, et des interrupteurs ouverture /
+fermeture de BGC. Choix : piloter **l'application Electron entière** et pas son serveur whisper en
+« headless » — c'est elle qui choisit le modèle, le binaire (Vulkan) et les options ; relancer le
+serveur à sa place aurait dupliqué sa configuration et créé un second propriétaire du port 8178.
+
+- `bgc/openwhispr.py` : détection (`réglage` → `%LOCALAPPDATA%\Programs\OpenWhispr`,
+  `Program Files` → cible du raccourci du menu Démarrer), lancement détaché (pas dans l'arbre ni le
+  job de BGC, survit à sa fermeture), reconnaissance des processus **par chemin d'exécutable**
+  (dossier d'installation + `%APPDATA%\open-whispr`, où vivent les binaires whisper/llama), arrêt.
+- Arrêt en trois temps : WM_CLOSE aux fenêtres visibles du processus racine, puis à **toutes** ses
+  fenêtres de premier niveau (cas réduit dans la zone de notification), puis arrêt forcé des seuls
+  processus reconnus et de leurs enfants. Jamais de `taskkill /im` global.
+- Mesuré en vrai (16 nov, 14 h 37) : lancée depuis la tuile, l'app démarre **directement dans la
+  zone de notification** (aucune fenêtre visible, pas de vol de focus) ; serveur 8178 prêt en
+  **10 s** ; 8 processus (6 × `OpenWhispr.exe`, `windows-key-listener.exe`,
+  `whisper-server-win32-x64-vulkan.exe`). Fermeture via MCP : **propre** (`log.ow_closed`) en ~3 s,
+  plus aucun processus, port 8178 libéré — l'arrêt forcé n'a pas servi.
+- « Prête » = le serveur amont répond (`probe_upstream`), délai max 90 s.
+- **Liens pont ↔ OpenWhispr, tous en interrupteurs** (révision du 21 nov 2026 après retour de
+  l'utilisateur : il utilise surtout OpenWhispr seul, le pont n'est qu'un essai avec Hermes ; la
+  première version démarrait le pont dès qu'OpenWhispr était prêt, par défaut — incohérent).
+  Groupe « Liens avec OpenWhispr » (nouveau champ `Toggle.section_key`) :
+  `ow_with_bridge` (oui), `bridge_stop_with_ow` (oui), `ow_stop_with_bridge` (non),
+  `bridge_on_ow_ready` (non ; nouvelle clé, l'ancienne `bridge_when_ready` est ignorée),
+  `ow_on_start` (non), `ow_on_quit` (non). Quitter BGC arrête toujours le pont sans appliquer
+  `ow_stop_with_bridge`. Pendant que le pont attend OpenWhispr : phase « démarrage », ligne
+  « attend qu'OpenWhispr soit prêt… », bouton grisé ; échec = `log.stt_ow_not_ready`.
+  Pas de relance automatique du pont (le démarrage avec l'app est tenté une fois), donc rien ne
+  « se bat » avec l'arrêt sur fermeture d'OpenWhispr.
+- Bug corrigé au passage : un interrupteur absent de la config s'affichait éteint même quand son
+  défaut est « oui » (les vues lisaient `options.get(clé)` sans défaut).
+- « Fermer à la fermeture de BGC » ferme OpenWhispr **toujours**, même s'il tournait avant BGC
+  (choix simple et prévisible, écrit dans l'aide de l'interrupteur). Nouveau crochet de plugin
+  `on_app_quit()`, exécuté en parallèle des arrêts dans le délai de sortie (25 s).
+- Actions de dépendance : une dépendance peut porter des `actions` (mêmes ids que la tuile) ; la
+  vue d'ensemble n'affiche que la première action active (Lancer **ou** Fermer), la page de la tuile
+  aussi sur la ligne du serveur lié. MCP : `list_items` donne `item_id: "dep:<id>"` et ses actions ;
+  `item_action` les exécute avec les mêmes garde-fous que les boutons.
+- Captures : `ow_1_ferme_overview`, `ow_2_ouvert_overview`, `ow_3_ouvert_tuile`, `ow_4_ferme_tuile`
+  (config en bac à sable, non publiées).
+
 ## Ports nommés et serveurs liés (16 nov 2026, soir) — version 2.5.0
 
 - Publiée sur GitHub le soir même (commit par-dessus `public`). Captures ajoutées, vérifiées à

@@ -85,9 +85,14 @@ class ServerSettingsView(tk.Frame):
 
             if server_type.toggles:
                 section_title(body, "settings.server_options", pady=(sc(4), sc(6)))
+                section = ""
                 for toggle in server_type.toggles:
+                    if toggle.section_key and toggle.section_key != section:
+                        section_title(body, toggle.section_key, pady=(sc(8), sc(4)))
+                    section = toggle.section_key
                     Toggle(body, i18n.t(toggle.label_key),
-                           bool(self.runtime.server.get("options", {}).get(toggle.key)),
+                           bool(self.runtime.server.get("options", {}).get(toggle.key,
+                                                                           toggle.default)),
                            command=lambda value, key=toggle.key: self.runtime.set_option(key, value),
                            hint=hint_for(toggle.label_key)).pack(fill="x", pady=(0, sc(6)))
 
